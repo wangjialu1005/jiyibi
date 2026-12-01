@@ -949,6 +949,12 @@ html[data-skin="plain"] .entry-info .av.xl { width: 64px; height: 64px; font-siz
   html[data-skin="cute"] .entry-info .av.xl { width: 76px; height: 76px; font-size: 30px; }
 }
 
+/* 汇总里点柱子后，图下面那天的明细 */
+.chart-pick:not(:empty) { margin-top: 14px; }
+.chart-pick .day { margin-bottom: 0; }
+.chart-pick .empty-note { padding: 12px 4px; }
+.pick-month { border-radius: var(--r-card); background: var(--card); box-shadow: 0 0 0 var(--bw) var(--card-border), var(--card-shadow); }
+
 @media (prefers-reduced-motion: reduce) {
   .sheet-panel, .toast.in, .shake, .sync-btn svg { animation: none !important; }
   .fab, .btn, .key, .row, .cat-tile .tile, .seg button { transition: none; }

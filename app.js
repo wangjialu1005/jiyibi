@@ -1,7 +1,7 @@
 /* 记一笔 —— 账先存在本机（IndexedDB）；开了家庭同步，再同步到自己的 GitHub 私有仓库。金额一律用「分」存整数 */
 'use strict';
 (() => {
-  const VERSION = '1.4.3';
+  const VERSION = '1.4.4';
   // 本机调试时可以用 ?api=/mockgh 指向假的 GitHub 接口；正式环境固定走 api.github.com
   const GH = (() => {
     const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -623,9 +623,9 @@
     </section>`;
 
     const unit = mode === 'month' ? '每日' : '每月';
-    h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}${unit}${typeName}</span>${total ? '<span class="bt-hint">点柱子看金额</span>' : ''}</h2>`;
+    h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}${unit}${typeName}</span>${total ? `<span class="bt-hint">${mode === 'month' ? '点柱子看那天的明细' : '点柱子看那个月'}</span>` : ''}</h2>`;
     h += total
-      ? `<div class="chart-wrap"><div class="chart-box" id="chart" tabindex="0" role="group" aria-label="${unit}${typeName}柱状图，可用左右方向键逐个查看"></div></div>`
+      ? `<div class="chart-wrap"><div class="chart-box" id="chart" tabindex="0" role="group" aria-label="${unit}${typeName}柱状图，可用左右方向键逐个查看"></div></div><div class="chart-pick" id="chartPick" aria-live="polite"></div>`
       : `<p class="empty-note">${periodName}还没有${typeName}记录</p>`;
     h += '</section>';
     if (total) {
@@ -638,7 +638,23 @@
     if (total) {
       const series = new Array(mode === 'month' ? r.days : 12).fill(0);
       for (const e of list) series[mode === 'month' ? Number(e.date.slice(8)) - 1 : Number(e.date.slice(5, 7)) - 1] += e.amt;
-      drawChart($('#chart'), series, mode, type, y);
+      drawChart($('#chart'), series, mode, type, y, (i) => showPick(mode, type, y, i));
+    }
+  }
+  // 点了柱子：按日看就在图下面列出那天的账（点一笔可以改）；按年看给个按钮跳到那个月
+  function showPick(mode, type, year, i) {
+    const box = $('#chartPick');
+    if (!box) return;
+    const tn = type === 'out' ? '支出' : '收入';
+    if (mode === 'month') {
+      const k = `${S.month}-${pad2(i + 1)}`;
+      const list = inRange(k, k, type);
+      box.innerHTML = list.length ? dayGroups(list) : `<p class="empty-note">${shortDate(k)}没有${tn}</p>`;
+    } else {
+      const mk = `${year}-${pad2(i + 1)}`, r = monthRange(mk), list = inRange(r.start, r.end, type);
+      box.innerHTML = list.length
+        ? `<button class="cell pick-month" type="button" data-act="goto-month" data-mk="${mk}"><span class="cell-main">${year}年${i + 1}月 ${tn} ${money(sum(list))}</span><span class="cell-val">${list.length} 笔，去看</span>${I.right}</button>`
+        : `<p class="empty-note">${i + 1}月没有${tn}</p>`;
     }
   }
 
@@ -748,7 +764,7 @@
   }
 
   let hideTip = null;
-  function drawChart(box, values, mode, type, year) {
+  function drawChart(box, values, mode, type, year, onPick) {
     const W = Math.max(240, Math.floor(box.clientWidth));
     const H = 180, L = 38, R = 6, T = 24, B = 22;
     const pw = W - L - R, ph = H - T - B;
@@ -790,6 +806,7 @@
     const scale = () => svgEl.getBoundingClientRect().width / W;
     const idxAt = (clientX) => clamp(Math.floor(((clientX - svgEl.getBoundingClientRect().left) / scale() - L) / band), 0, n - 1);
     const show = (i) => {
+      if (onPick && i !== cur) onPick(i);
       cur = i;
       hl.setAttribute('x', q(L + band * i));
       hl.setAttribute('visibility', 'visible');
