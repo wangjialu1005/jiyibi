@@ -1,7 +1,7 @@
 /* 记一笔 —— 账先存在本机（IndexedDB）；开了家庭同步，再同步到自己的 GitHub 私有仓库。金额一律用「分」存整数 */
 'use strict';
 (() => {
-  const VERSION = '1.5.0';
+  const VERSION = '1.5.1';
   // 本机调试时可以用 ?api=/mockgh 指向假的 GitHub 接口；正式环境固定走 api.github.com
   const GH = (() => {
     const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -541,6 +541,7 @@
     // 自己记的不标，别人记的标上名字，免得每行都是同一个名字
     if (family() && e.by && e.by !== SY.cfg.me) tags.push(`<span class="who">${avatar(e.by, 'xs')}${esc(personName(e.by))}记</span>`);
     if (e.type === 'in' && e.to) tags.unshift(`<span class="who">${avatar(e.to, 'xs')}${esc(personName(e.to))}的</span>`);
+    if (e.acc && showIncome()) tags.push(`<span class="who">${esc(accName(e.acc))}</span>`);
     if (e.note) tags.push(`<span class="txt">${esc(e.note)}</span>`);
     return `<button class="row" type="button" data-act="edit" data-id="${esc(e.id)}">
       ${markHTML(e.cat)}
@@ -917,7 +918,7 @@
       // 理财单独一块，直接展开小类（利息、基金股票、分红……）
       if (t.inv) {
         h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}理财收益</span><span class="bt-hint">${invList.length} 笔</span></h2>
-        <div class="cat-list">${catBreakdown(invList, t.inv, 'in', { open: INV, act: 'noop', mode: 'month', from: 'income' })}</div></section>`;
+        <div class="cat-list">${catBreakdown(invList, t.inv, 'in', { open: INV, act: 'noop', mode: 'month', from: 'income' })}</div>${accBreakdown(invList, t.inv)}</section>`;
       }
       h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}收入明细</span><span class="bt-hint">含理财</span></h2>${dayGroups(list)}</section>`;
     } else {
@@ -926,6 +927,18 @@
     b.innerHTML = h;
     const tb = $('#trendBox');
     if (tb) drawTrend(tb, ser, ser.owners.length > 1 ? S.inc.trend : 'total');
+  }
+  // 理财收益按账户分：有记账户的才出现这一块
+  function accBreakdown(list, total) {
+    if (!list.some((e) => e.acc)) return '';
+    const by = new Map();
+    for (const e of list) by.set(e.acc || '', (by.get(e.acc || '') || 0) + e.amt);
+    const rows = [...by.entries()].sort((a, b) => b[1] - a[1]);
+    return `<p class="acc-title">按账户</p><div class="cat-list acc-list">${rows.map(([id, amt]) => `<div class="sub-row">
+      <span class="sr-name">${id ? esc(accName(id)) : '<span class="muted">没选账户</span>'}</span>
+      <span class="sr-bar"><i class="inv" style="width:${Math.max(1.5, (amt / total) * 100).toFixed(2)}%"></i></span>
+      <span class="sr-pct num">${fmtPct((amt / total) * 100)}</span>
+      <span class="sr-amt num">${money(amt)}</span></div>`).join('')}</div>`;
   }
   // 谁的收入：按收入归属（to）分，空的算「共同」
   function ownerBreakdown(list, total) {
@@ -1577,10 +1590,10 @@
   }
   function openEntry(e, type) {
     setEntryMode('');
-    if (e) Object.assign(F, { id: e.id, orig: e, type: e.type, cat: e.cat, sub: e.sub || '', to: e.to || '', expr: centsToExpr(e.amt), date: e.date, note: e.note || '' });
+    if (e) Object.assign(F, { id: e.id, orig: e, type: e.type, cat: e.cat, sub: e.sub || '', to: e.to || '', acc: e.acc || '', expr: centsToExpr(e.amt), date: e.date, note: e.note || '' });
     else {
       const t = type === 'in' && showIncome() ? 'in' : 'out';
-      Object.assign(F, { id: null, orig: null, type: t, cat: defaultCat(t), sub: '', to: t === 'in' ? defaultOwner() : '', expr: '', date: todayKey(), note: '' });
+      Object.assign(F, { id: null, orig: null, type: t, cat: defaultCat(t), sub: '', to: t === 'in' ? defaultOwner() : '', acc: '', expr: '', date: todayKey(), note: '' });
     }
     F.delArm = false;
     const del = $('#entryDelete');
@@ -1616,7 +1629,7 @@
     $('#entryHead').hidden = !sav;
     $('#entryLabel').hidden = !sav;
     ['#entryCats', '#entrySubs', '#entryNote'].forEach((s) => { $(s).hidden = sav; });
-    if (sav) ['#entryType', '#entryOwner', '#entryMeta', '#entryDelete'].forEach((s) => { $(s).hidden = true; });
+    if (sav) ['#entryType', '#entryOwner', '#entryAcc', '#entryMeta', '#entryDelete'].forEach((s) => { $(s).hidden = true; });
     const di = $('#entryDate');
     if (sav) di.max = todayKey(); else di.removeAttribute('max');
   }
@@ -1712,6 +1725,7 @@
       + `<button class="cat-tile ghost" type="button" data-act="f-manage"><span class="tile">${I.gear}</span><span class="tile-name">管理分类</span></button>`;
     renderSubs();
     renderOwner();
+    renderAcc();
     updateAmount();
     updateDate();
   }
@@ -1725,6 +1739,18 @@
     const list = [...people, { id: '', name: '共同' }];
     if (F.to && !people.some((p) => p.id === F.to)) list.unshift({ id: F.to, name: personName(F.to) });
     row.innerHTML = `<span class="subs-label">谁的</span>${list.map((p) => `<button class="chip" type="button" data-act="f-owner" data-id="${esc(p.id)}" aria-pressed="${p.id === F.to}">${p.id ? avatar(p.id, 'sm') : ''}${esc(p.name)}</button>`).join('')}`;
+  }
+  // 记理财时可以选「来自哪个账户」，不选也行
+  const accName = (id) => { const x = S.savings.find((v) => v.id === id); return x ? x.name : '已删除的账户'; };
+  function renderAcc() {
+    const row = $('#entryAcc');
+    const items = liveSavings();
+    const show = F.type === 'in' && F.cat === INV && showIncome() && (items.length > 0 || !!F.acc);
+    row.hidden = !show;
+    if (!show) return;
+    const list = items.map((x) => ({ id: x.id, name: x.name, owner: x.owner || '' }));
+    if (F.acc && !items.some((x) => x.id === F.acc)) list.unshift({ id: F.acc, name: accName(F.acc), owner: '' });
+    row.innerHTML = `<span class="subs-label">哪个账户</span><button class="chip" type="button" data-act="f-acc" data-id="" aria-pressed="${!F.acc}">不选</button>${list.map((x) => `<button class="chip" type="button" data-act="f-acc" data-id="${esc(x.id)}" aria-pressed="${x.id === F.acc}">${esc(x.name)}</button>`).join('')}`;
   }
   function renderSubs() {
     const c = catOf(F.cat);
@@ -1820,8 +1846,11 @@
     // 旧账里存过的「给谁」(to) 原样保留，只是不再显示和填写
     const fields = { type: F.type, cat: F.cat, sub: F.sub, amt, date: F.date, note };
     if (F.type === 'in') fields.to = F.to; // 收入记下是谁的
+    const withAcc = F.type === 'in' && F.cat === INV && F.acc;
+    if (withAcc) fields.acc = F.acc;
     const e = isNew ? { id: uid('e'), ...fields, ts: Date.now() } : { ...F.orig, ...fields };
     if (isNew && family()) e.by = SY.cfg.me;
+    if (!withAcc) delete e.acc;
     try {
       await putEntry(e);
     } catch (err) {
@@ -2624,6 +2653,7 @@
       up: Number.isFinite(e.up) ? e.up : 0,
     };
     if (typeof e.by === 'string' && e.by) x.by = e.by.slice(0, 64);
+    if (typeof e.acc === 'string' && e.acc) x.acc = e.acc.slice(0, 64); // 理财收益来自哪个存款账户（可不填）
     return x;
   };
   const validCats = (c) => {
@@ -2844,6 +2874,7 @@
       case 'sav-owner': { const x = editingSaving(); if (x && (x.owner || '') !== d.id) { x.owner = d.id; touchSavings(x).then(renderSettings); } break; }
       case 'sav-del': deleteSaving(); break;
       case 'f-owner': F.to = d.id; renderOwner(); break;
+      case 'f-acc': F.acc = d.id; renderAcc(); break;
       case 'edit': { const e = S.entries.find((x) => x.id === d.id); if (e) openEntry(e); break; }
       case 'period': shiftPeriod(Number(d.d)); break;
       case 'period-now': S.month = todayKey().slice(0, 7); S.st.open = null; render(); break;

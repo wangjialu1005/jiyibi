@@ -984,6 +984,9 @@ html[data-skin="plain"] .budget { padding: 10px 0 0; border-top: 1px solid var(-
 .chart .goal { stroke: var(--danger); stroke-width: 1.2; stroke-dasharray: 4 3; opacity: .75; }
 .chart .goal-l { fill: var(--danger); font: 600 10px var(--num); opacity: .85; }
 .ytable td.inv { color: var(--inv); }
+.sr-bar i.inv { background: var(--inv-btn); }
+.acc-title { margin: 14px 6px 8px; font-size: 13px; font-weight: 600; color: var(--ink-3); }
+.acc-list { padding: 8px 16px; }
 
 @media (prefers-reduced-motion: reduce) {
   .sheet-panel, .toast.in, .shake, .sync-btn svg { animation: none !important; }
