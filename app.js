@@ -1,7 +1,7 @@
 /* 记一笔 —— 账先存在本机（IndexedDB）；开了家庭同步，再同步到自己的 GitHub 私有仓库。金额一律用「分」存整数 */
 'use strict';
 (() => {
-  const VERSION = '1.4.4';
+  const VERSION = '1.5.0';
   // 本机调试时可以用 ?api=/mockgh 指向假的 GitHub 接口；正式环境固定走 api.github.com
   const GH = (() => {
     const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -176,6 +176,7 @@
     installHidden: false,
     savings: [], // 存款账户 [{id, owner, name, amt, up, hist, del?}]，owner 为空表示共同；hist 是每次记的「哪天有多少」
     lock: null, // 收入密码：{v, salt, iter, hash, up}，只存哈希
+    budget: null, // 每月预算：{amt, up}，全家共用，amt 为 0 表示没设
     inc: { open: null, trend: 'total' }, // 收入页里展开的大类；存款趋势看合计还是按人
   };
   // 收入密码的解锁状态只放在内存里：重新打开 App、或在后台超过 1 分钟，就重新上锁
@@ -184,7 +185,7 @@
   // 家庭同步：cfg 是仓库和口令，st 是同步进度（各文件版本号、待上传的改动）
   const SY = { cfg: null, st: null, status: 'off', err: '', busy: false, again: false, timer: 0, poll: 0 };
   const family = () => !!(SY.cfg && SY.cfg.me);
-  const freshSyncState = () => ({ shas: {}, dirty: { shards: [], cats: false, people: false, lock: false, savings: false }, lastOk: 0 });
+  const freshSyncState = () => ({ shas: {}, dirty: { shards: [], cats: false, people: false, lock: false, savings: false, budget: false }, lastOk: 0 });
   const saveSyncState = () => (SY.st ? store.set('syncState', SY.st) : Promise.resolve());
 
   const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -262,10 +263,12 @@
   const byDateDesc = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (b.ts || 0) - (a.ts || 0));
   const inRange = (start, end, type) => S.entries.filter((e) => e.date >= start && e.date <= end && (!type || e.type === type) && (e.type === 'out' || showIncome()));
   const sum = (list) => list.reduce((a, e) => a + e.amt, 0);
+  // 收入里「理财」大类单独算：in 是全部收入，inv 是其中的理财，earn 是不含理财的收入
+  const INV = 'i_invest';
   const totals = (list) => {
-    let o = 0, i = 0;
-    for (const e of list) { if (e.type === 'out') o += e.amt; else i += e.amt; }
-    return { out: o, in: i, bal: i - o };
+    let o = 0, i = 0, v = 0;
+    for (const e of list) { if (e.type === 'out') o += e.amt; else { i += e.amt; if (e.cat === INV) v += e.amt; } }
+    return { out: o, in: i, inv: v, earn: i - v, bal: i - o };
   };
   // 同步时按「创建月份」分文件存放：一笔账创建后永远待在同一个文件里
   const shardOf = (e) => {
@@ -462,8 +465,10 @@
       <img class="deco mc-pigs" src="img/pig-pair.png" alt="" width="124" height="97">
       <p class="mc-l">${deco('bow', 'ic-bow')}${cnMonth(S.month)}支出</p>
       <p class="mc-v">${money(t.out)}</p>
-      <div class="mc-tiles">${showIncome()
-        ? `<div class="mc-tile in"><span class="mc-tl">收入</span><b>${moneyShort(t.in)}</b></div>
+      ${budgetBar(S.month, t.out)}
+      <div class="mc-tiles${showIncome() ? ' three' : ''}">${showIncome()
+        ? `<div class="mc-tile in"><span class="mc-tl">收入</span><b>${moneyShort(t.earn)}</b></div>
+           <div class="mc-tile inv"><span class="mc-tl">理财</span><b>${moneyShort(t.inv)}</b></div>
            <div class="mc-tile bal"><span class="mc-tl">结余</span><b>${moneyShort(t.bal)}</b></div>`
         : `<div class="mc-tile n"><span class="mc-tl">支出笔数</span><b>${list.filter((e) => e.type === 'out').length}</b></div>
            <div class="mc-tile avg"><span class="mc-tl">日均</span><b>${money(elapsedDays(monthRange(S.month)) ? Math.round(t.out / elapsedDays(monthRange(S.month))) : 0)}</b></div>`}
@@ -606,19 +611,21 @@
     const typeName = type === 'out' ? '支出' : '收入';
     const days = elapsedDays(r);
     const meta = [deltaText(compare(mode, type)), days && total ? `日均 ${money(Math.round(total / days))}` : ''].filter(Boolean);
-    const other = type === 'out' ? ['收入', t.in, 'in'] : ['支出', t.out, ''];
+    if (showIncome() && list.length) meta.push(`${list.length} 笔`);
 
     let h = `<section class="hero-card" aria-label="${periodName}${typeName}">
       <img class="deco hero-pig" src="img/pig-head.png" alt="" width="66" height="65">
-      <p class="hc-l">${periodName}${typeName}</p>
+      <p class="hc-l">${periodName}${type === 'in' ? '收入（含理财）' : typeName}</p>
       <p class="hc-v ${type}"><span class="cur">¥</span>${money(total)}</p>
       ${meta.length ? `<div class="hc-meta">${meta.map((s) => `<span>${s}</span>`).join('')}</div>` : ''}
+      ${mode === 'month' && type === 'out' ? budgetBar(S.month, t.out) : ''}
       <div class="kpis">${showIncome()
-        ? `<div><div class="k-l">${other[0]}</div><div class="k-v num ${other[2]}">${moneyShort(other[1])}</div></div>
+        ? `<div><div class="k-l">${type === 'out' ? '收入' : '支出'}</div><div class="k-v num ${type === 'out' ? 'in' : ''}">${moneyShort(type === 'out' ? t.earn : t.out)}</div></div>
+           <div><div class="k-l">理财</div><div class="k-v num inv">${moneyShort(t.inv)}</div></div>
            <div><div class="k-l">结余</div><div class="k-v num">${moneyShort(t.bal)}</div></div>`
         : `<div><div class="k-l">最大一笔</div><div class="k-v num">${moneyShort(list.reduce((m, e) => Math.max(m, e.amt), 0))}</div></div>
-           <div><div class="k-l">平均每笔</div><div class="k-v num">${moneyShort(list.length ? Math.round(total / list.length) : 0)}</div></div>`}
-        <div><div class="k-l">${typeName}笔数</div><div class="k-v num">${list.length}</div></div>
+           <div><div class="k-l">平均每笔</div><div class="k-v num">${moneyShort(list.length ? Math.round(total / list.length) : 0)}</div></div>
+           <div><div class="k-l">${typeName}笔数</div><div class="k-v num">${list.length}</div></div>`}
       </div>
     </section>`;
 
@@ -638,7 +645,8 @@
     if (total) {
       const series = new Array(mode === 'month' ? r.days : 12).fill(0);
       for (const e of list) series[mode === 'month' ? Number(e.date.slice(8)) - 1 : Number(e.date.slice(5, 7)) - 1] += e.amt;
-      drawChart($('#chart'), series, mode, type, y, (i) => showPick(mode, type, y, i));
+      const goal = type === 'out' && budgetOn() ? (mode === 'month' ? Math.round(S.budget.amt / r.days) : S.budget.amt) : 0;
+      drawChart($('#chart'), series, mode, type, y, (i) => showPick(mode, type, y, i), goal);
     }
   }
   // 点了柱子：按日看就在图下面列出那天的账（点一笔可以改）；按年看给个按钮跳到那个月
@@ -718,19 +726,19 @@
 
   function yearTable(y) {
     const rows = [];
-    let out = 0, inn = 0;
+    let out = 0, inn = 0, inv = 0;
     for (let m = 1; m <= 12; m++) {
       const mk = `${y}-${pad2(m)}`, r = monthRange(mk), t = totals(inRange(r.start, r.end));
-      out += t.out; inn += t.in;
+      out += t.out; inn += t.in; inv += t.inv;
       if (t.out || t.in) rows.push({ mk, m, ...t });
     }
     if (!rows.length) return '';
     const inc = showIncome(); // 没解锁只列支出
-    const cells = (o, i, b) => `<td class="num">${money(o)}</td>${inc ? `<td class="num in">${money(i)}</td><td class="num">${money(b)}</td>` : ''}`;
+    const cells = (o, i, v, b) => `<td class="num">${money(o)}</td>${inc ? `<td class="num in">${money(i - v)}</td><td class="num inv">${money(v)}</td><td class="num">${money(b)}</td>` : ''}`;
     return `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}${inc ? '每月收支' : '每月支出'}</span><span class="bt-hint">点一行看那个月</span></h2><div class="table-wrap"><table class="ytable">
-      <thead><tr><th scope="col">月份</th><th scope="col">支出</th>${inc ? '<th scope="col">收入</th><th scope="col">结余</th>' : ''}</tr></thead>
-      <tbody>${rows.map((r) => `<tr data-act="goto-month" data-mk="${r.mk}" tabindex="0"><th scope="row">${r.m}月</th>${cells(r.out, r.in, r.bal)}</tr>`).join('')}</tbody>
-      <tfoot><tr><th scope="row">合计</th>${cells(out, inn, inn - out)}</tr></tfoot>
+      <thead><tr><th scope="col">月份</th><th scope="col">支出</th>${inc ? '<th scope="col">收入</th><th scope="col">理财</th><th scope="col">结余</th>' : ''}</tr></thead>
+      <tbody>${rows.map((r) => `<tr data-act="goto-month" data-mk="${r.mk}" tabindex="0"><th scope="row">${r.m}月</th>${cells(r.out, r.in, r.inv, r.bal)}</tr>`).join('')}</tbody>
+      <tfoot><tr><th scope="row">合计</th>${cells(out, inn, inv, inn - out)}</tr></tfoot>
     </table></div></section>`;
   }
 
@@ -764,13 +772,13 @@
   }
 
   let hideTip = null;
-  function drawChart(box, values, mode, type, year, onPick) {
+  function drawChart(box, values, mode, type, year, onPick, goal) {
     const W = Math.max(240, Math.floor(box.clientWidth));
     const H = 180, L = 38, R = 6, T = 24, B = 22;
     const pw = W - L - R, ph = H - T - B;
     const n = values.length, band = pw / n, bw = clamp(band * 0.62, 3, 22);
     const max = Math.max(...values), maxIdx = values.indexOf(max);
-    const ticks = niceTicks(max), top = ticks[ticks.length - 1];
+    const ticks = niceTicks(Math.max(max, goal || 0)), top = ticks[ticks.length - 1];
     const Y = (v) => T + ph - (v / top) * ph;
     const q = (v) => Math.round(v * 100) / 100;
     const tk = todayKey();
@@ -792,6 +800,12 @@
     });
     for (const i of xTicks(mode, n, nowIdx)) {
       s += `<text class="xl${i === nowIdx ? ' now' : ''}" x="${q(L + band * i + band / 2)}" y="${H - 6}" text-anchor="middle">${i + 1}</text>`;
+    }
+    // 预算线：按月看是每天能花的（月预算 ÷ 天数），按年看是每月预算
+    if (goal) {
+      const gy = q(Y(goal));
+      s += `<line class="goal" x1="${L}" x2="${W - R}" y1="${gy}" y2="${gy}"/>`;
+      s += `<text class="goal-l" x="${W - R}" y="${q(gy - 4)}" text-anchor="end">${mode === 'month' ? '每天' : '每月'}预算 ${axisLabel(goal)}</text>`;
     }
     // 只标最高的那一根
     const cx = L + band * maxIdx + band / 2;
@@ -876,27 +890,36 @@
     const all = inRange(r.start, r.end);
     const t = totals(all);
     const list = all.filter((e) => e.type === 'in');
-    const delta = deltaText(compare('month', 'in'));
+    const earnList = list.filter((e) => e.cat !== INV), invList = list.filter((e) => e.cat === INV);
     const ser = savingsSeries();
     let h = `<section class="hero-card" aria-label="${monthLabel(S.month)}收入">
       <img class="deco hero-pig" src="img/pig-boy-head.png" alt="" width="66" height="73">
-      <p class="hc-l">${cnMonth(S.month)}收入</p>
-      <p class="hc-v in"><span class="cur">¥</span>${money(t.in)}</p>
-      ${delta ? `<div class="hc-meta"><span>${delta}</span></div>` : ''}
+      <p class="hc-l">${cnMonth(S.month)}收入（不含理财）</p>
+      <p class="hc-v in"><span class="cur">¥</span>${money(t.earn)}</p>
       <div class="kpis">
+        <div><div class="k-l">理财</div><div class="k-v num inv">${moneyShort(t.inv)}</div></div>
         <div><div class="k-l">支出</div><div class="k-v num">${moneyShort(t.out)}</div></div>
         <div><div class="k-l">结余</div><div class="k-v num">${moneyShort(t.bal)}</div></div>
-        <div><div class="k-l">收入笔数</div><div class="k-v num">${list.length}</div></div>
       </div>
-      <button class="btn inc wide" type="button" data-act="add-income">${I.plus}记一笔收入</button>
+      <div class="hc-btns">
+        <button class="btn inc" type="button" data-act="add-income">${I.plus}记收入</button>
+        <button class="btn inv" type="button" data-act="add-invest">${I.plus}记理财</button>
+      </div>
     </section>`;
     h += savingsCard();
     h += trendBlock(ser);
     if (t.in) {
-      h += ownerBreakdown(list, t.in);
-      h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}收入小类</span><span class="bt-hint">点一行看小类</span></h2>
-        <div class="cat-list">${catBreakdown(list, t.in, 'in', { open: S.inc.open, act: 'inc-cat-toggle', mode: 'month', from: 'income' })}</div></section>`;
-      h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}收入明细</span></h2>${dayGroups(list)}</section>`;
+      if (t.earn) {
+        h += ownerBreakdown(earnList, t.earn);
+        h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}收入小类</span><span class="bt-hint">点一行看小类</span></h2>
+        <div class="cat-list">${catBreakdown(earnList, t.earn, 'in', { open: S.inc.open, act: 'inc-cat-toggle', mode: 'month', from: 'income' })}</div></section>`;
+      }
+      // 理财单独一块，直接展开小类（利息、基金股票、分红……）
+      if (t.inv) {
+        h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}理财收益</span><span class="bt-hint">${invList.length} 笔</span></h2>
+        <div class="cat-list">${catBreakdown(invList, t.inv, 'in', { open: INV, act: 'noop', mode: 'month', from: 'income' })}</div></section>`;
+      }
+      h += `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}收入明细</span><span class="bt-hint">含理财</span></h2>${dayGroups(list)}</section>`;
     } else {
       h += `<div class="inc-empty"><img class="deco" src="img/pig-boy.png" alt="" width="80" height="106"><p class="empty-note">${cnMonth(S.month)}还没有收入记录</p></div>`;
     }
@@ -1358,6 +1381,52 @@
     if (changed) saveSavings();
     if (mine && SY.st) SY.st.dirty.savings = true;
     return changed;
+  }
+
+  /* ---------- 每月预算：全家共用一个数，同步成 budget.json ---------- */
+  const validBudget = (b) => !!b && Number.isInteger(b.amt) && b.amt >= 0 && b.amt < 1e12 && Number.isFinite(b.up);
+  const budgetOn = () => !!(S.budget && S.budget.amt > 0);
+  async function setBudget(amt) {
+    S.budget = { amt, up: Math.max(Date.now(), ((S.budget && S.budget.up) || 0) + 1) };
+    await store.set('budget', S.budget);
+    if (family()) { SY.st.dirty.budget = true; saveSyncState(); scheduleSync(); }
+  }
+  function mergeBudget(doc) {
+    if (!validBudget(doc) || (S.budget && doc.up <= S.budget.up)) return false;
+    S.budget = { amt: doc.amt, up: doc.up };
+    store.set('budget', S.budget);
+    return true;
+  }
+  // 预算条：花了多少、占几成；这个月还会算出剩几天、每天还能花多少。竖线是「今天」在这个月里的位置
+  function budgetBar(mk, spent) {
+    if (!budgetOn()) return '';
+    const b = S.budget.amt, left = b - spent, r = monthRange(mk), tk = todayKey();
+    const cur = tk.slice(0, 7) === mk, past = mk < tk.slice(0, 7);
+    const daysLeft = cur ? r.days - Number(tk.slice(8)) + 1 : 0;
+    const pct = (spent / b) * 100;
+    let line;
+    if (left < 0) line = `超出预算 <b class="num">${money(-left)}</b>`;
+    else if (cur) line = `还剩 <b class="num">${money(left)}</b>，这个月还有 ${daysLeft} 天，每天还能花 <b class="num">${money(Math.floor(left / daysLeft))}</b>`;
+    else if (past) line = `比预算省下 <b class="num">${money(left)}</b>`;
+    else line = `还没开始花`;
+    const mark = cur ? `<em style="left:${((Number(tk.slice(8)) / r.days) * 100).toFixed(1)}%"></em>` : '';
+    return `<div class="budget${left < 0 ? ' over' : pct >= 80 ? ' warn' : ''}">
+      <div class="bg-top"><span>预算 ${money(b)}</span><span class="num">已花 ${pct >= 999.5 ? '999+' : Math.round(pct)}%</span></div>
+      <div class="bg-bar"><i style="width:${Math.min(100, pct).toFixed(1)}%"></i>${mark}</div>
+      <p class="bg-line">${line}</p></div>`;
+  }
+  function budgetGroup() {
+    return `<div class="group"><p class="group-title">每月预算${SY.cfg ? '（全家共用）' : ''}</p><div class="list">
+      <label class="cell field-cell"><span class="cell-main">每月最多花</span><input id="budgetIn" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" placeholder="比如 8000" value="${budgetOn() ? centsToExpr(S.budget.amt) : ''}"></label>
+    </div><p class="group-foot">设了之后，明细和汇总会显示这个月还剩多少、每天还能花多少，每日支出图上会画一条预算线。清空就是不设。</p></div>`;
+  }
+  function onBudgetInput(inp) {
+    const v = String(inp.value).replace(/[,，\s¥元]/g, '');
+    if (v === '') { if (budgetOn()) setBudget(0).then(() => { render(); toast('已取消预算'); }); return; }
+    if (!/^\d+(\.\d{1,2})?$/.test(v) || Number(v) <= 0 || Number(v) >= 1e9) { toast('写个数字就行，比如 8000'); inp.value = budgetOn() ? centsToExpr(S.budget.amt) : ''; return; }
+    const amt = Math.round(parseFloat(v) * 100);
+    if (budgetOn() && amt === S.budget.amt) return;
+    setBudget(amt).then(() => { render(); toast(`每月预算设为 ${money(amt)}`); });
   }
 
   /* ---------- 收入密码：6 位数字，只存加盐哈希（PBKDF2），全家共用一个 ---------- */
@@ -1841,6 +1910,7 @@
     return `<div class="group"><p class="group-title">外观（只改这台手机）</p>
         ${seg('skin', [['cute', '卡通'], ['plain', '正经']], skin, '外观')}
       </div>
+      ${budgetGroup()}
       ${lockGroup()}
       ${syncGroup()}
       <div class="group"><p class="group-title">分类与家人</p><div class="list">
@@ -2189,7 +2259,7 @@
     for (const t of tree) {
       if (t.type !== 'blob' || st.shas[t.path] === t.sha) continue;
       const kind = t.path === 'cats.json' ? 'cats' : t.path === 'people.json' ? 'people' : t.path === 'lock.json' ? 'lock'
-        : t.path === 'savings.json' ? 'savings' : /^data\/\d{4}-\d{2}\.json$/.test(t.path) ? 'data' : '';
+        : t.path === 'savings.json' ? 'savings' : t.path === 'budget.json' ? 'budget' : /^data\/\d{4}-\d{2}\.json$/.test(t.path) ? 'data' : '';
       if (!kind) continue;
       const blob = await gh(`/git/blobs/${t.sha}`, { cache: 'force-cache' });
       let doc = null;
@@ -2198,6 +2268,7 @@
         if (kind === 'cats') changed = mergeCats(doc) || changed;
         else if (kind === 'people') changed = mergePeople(doc) || changed;
         else if (kind === 'lock') changed = mergeLock(doc) || changed;
+        else if (kind === 'budget') changed = mergeBudget(doc) || changed;
         else if (kind === 'savings') changed = mergeSavings(doc) || changed;
         else changed = (await mergeEntries(doc)) || changed;
       }
@@ -2250,6 +2321,13 @@
       try {
         await putFile('lock.json', `${JSON.stringify(S.lock)}\n`, '记一笔：收入密码');
       } catch (e) { st.dirty.lock = true; await saveSyncState(); throw e; }
+      await saveSyncState();
+    }
+    if (st.dirty.budget && S.budget) {
+      st.dirty.budget = false;
+      try {
+        await putFile('budget.json', `${JSON.stringify(S.budget)}\n`, '记一笔：每月预算');
+      } catch (e) { st.dirty.budget = true; await saveSyncState(); throw e; }
       await saveSyncState();
     }
     if (st.dirty.savings) {
@@ -2375,6 +2453,7 @@
       SY.st.dirty.people = true;
       if (S.lock && !SY.st.shas['lock.json']) SY.st.dirty.lock = true; // 家里还没有收入密码：用这台手机设过的
       if (S.savings.length) SY.st.dirty.savings = true;
+      if (S.budget && !SY.st.shas['budget.json']) SY.st.dirty.budget = true;
       await saveSyncState();
       startPolling();
     }
@@ -2745,6 +2824,7 @@
         break;
       case 'add': openEntry(null, S.tab === 'income' ? 'in' : 'out'); break;
       case 'add-income': openEntry(null, 'in'); break;
+      case 'add-invest': openEntry(null, 'in'); if (F.type === 'in' && catOf(INV)) { F.cat = INV; F.sub = ''; renderEntry(); } break;
       case 'unlock': openPin('unlock'); break;
       case 'pin-set': openPin('set'); break;
       case 'pin-change': openPin('old'); break;
@@ -2888,6 +2968,7 @@
     else if (t.id === 'ceNewSub') addSub();
     else if (t.id === 'personName') renamePerson(t.value);
     else if (t.id === 'savName') renameSaving(t.value);
+    else if (t.id === 'budgetIn') onBudgetInput(t);
   });
   document.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -2913,7 +2994,7 @@
     // 存款的计算器盖在设置上面，按键归它
     if (!$('#setSheet').hidden && !(F.mode === 'saving' && !$('#entrySheet').hidden)) {
       if (ev.key === 'Escape') closeSettings();
-      else if (ev.key === 'Enter' && ['ceName', 'ceMark', 'personName', 'savName'].includes(tgt.id)) tgt.blur();
+      else if (ev.key === 'Enter' && ['ceName', 'ceMark', 'personName', 'savName', 'budgetIn'].includes(tgt.id)) tgt.blur();
       return;
     }
     if (!$('#entrySheet').hidden) {
@@ -2956,7 +3037,7 @@
     } else {
       U.hiddenAt = Date.now();
       const dt = family() && SY.st.dirty;
-      if (dt && (dt.shards.length || dt.cats || dt.people || dt.lock || dt.savings)) syncNow(false);
+      if (dt && (dt.shards.length || dt.cats || dt.people || dt.lock || dt.savings || dt.budget)) syncNow(false);
     }
   });
   window.addEventListener('online', () => syncNow(false));
@@ -2998,10 +3079,11 @@
       $('#listBody').innerHTML = '<div class="empty"><p class="e-title">没法保存数据</p><p class="e-sub">这个浏览器不让网页存数据（可能开了无痕浏览）。换成普通模式再打开。</p></div>';
       return;
     }
-    const [all, cats, prefs, people, cfg, st, lock, savings] = await Promise.all(
-      [store.all(), store.get('cats'), store.get('prefs'), store.get('people'), store.get('sync'), store.get('syncState'), store.get('lock'), store.get('savings')],
+    const [all, cats, prefs, people, cfg, st, lock, savings, budget] = await Promise.all(
+      [store.all(), store.get('cats'), store.get('prefs'), store.get('people'), store.get('sync'), store.get('syncState'), store.get('lock'), store.get('savings'), store.get('budget')],
     );
     S.lock = validLock(lock) ? lock : null;
+    S.budget = validBudget(budget) ? budget : null;
     S.savings = (Array.isArray(savings) ? savings : []).map(cleanSaving).filter(Boolean);
     if (validCats(cats)) S.cats = normCats(cats);
     else { S.cats = normCats(JSON.parse(JSON.stringify(DEFAULT_CATS))); await store.set('cats', S.cats); }
@@ -3015,7 +3097,7 @@
     if (cfg && cfg.owner && cfg.repo && cfg.token) {
       SY.cfg = cfg;
       SY.st = st && st.shas && st.dirty ? st : freshSyncState();
-      ['cats', 'people', 'lock', 'savings'].forEach((k) => { if (typeof SY.st.dirty[k] !== 'boolean') SY.st.dirty[k] = false; });
+      ['cats', 'people', 'lock', 'savings', 'budget'].forEach((k) => { if (typeof SY.st.dirty[k] !== 'boolean') SY.st.dirty[k] = false; });
       SY.status = 'ok';
     }
     // 1.3.0 记的存款没有历史：上面已用最后改动那天的金额补了第一条；开了同步就把新格式传上去

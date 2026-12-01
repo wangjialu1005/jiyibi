@@ -955,6 +955,36 @@ html[data-skin="plain"] .entry-info .av.xl { width: 64px; height: 64px; font-siz
 .chart-pick .empty-note { padding: 12px 4px; }
 .pick-month { border-radius: var(--r-card); background: var(--card); box-shadow: 0 0 0 var(--bw) var(--card-border), var(--card-shadow); }
 
+/* ---------- 理财 · 预算（1.5.0） ---------- */
+:root, html[data-skin="cute"] { --inv: #B7791F; --inv-soft: #FFF1D6; --inv-btn: #D9962B; --inv-press: #B57A1C; }
+html[data-skin="plain"] { --inv: #8A5A00; --inv-soft: #F6EEDC; --inv-btn: #A86E0A; --inv-press: #A86E0A; }
+@media (prefers-color-scheme: dark) {
+  :root, html[data-skin="cute"] { --inv: #F2C66D; --inv-soft: #3D3220; --inv-btn: #E8B04F; --inv-press: #B98634; }
+  html[data-skin="plain"] { --inv: #F2C66D; --inv-soft: #33291A; --inv-btn: #E8B04F; --inv-press: #E8B04F; }
+}
+.mc-tiles.three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.mc-tile.inv { background: var(--inv-soft); }
+.mc-tile.inv .mc-tl, .num.inv, .k-v.inv { color: var(--inv); }
+html[data-skin="plain"] .mc-tile.inv { background: none; }
+html[data-skin="plain"] .mc-tile.inv .mc-tl { color: var(--ink-3); }
+.hc-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.btn.inv { background: var(--inv-btn); color: #fff; box-shadow: 0 4px 0 var(--inv-press); }
+html[data-skin="plain"] .btn.inv { box-shadow: none; }
+.budget { margin-top: 12px; padding: 10px 12px; border-radius: 16px; background: var(--card); }
+html[data-skin="plain"] .budget { padding: 10px 0 0; border-top: 1px solid var(--line); border-radius: 0; background: none; }
+.bg-top { display: flex; justify-content: space-between; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.bg-bar { position: relative; height: 8px; margin: 7px 0 7px; border-radius: 999px; background: var(--fill-2); }
+.bg-bar i { display: block; height: 100%; border-radius: 999px; background: var(--inc-bar); }
+.budget.warn .bg-bar i { background: #E0A030; }
+.budget.over .bg-bar i { background: var(--danger); }
+.bg-bar em { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--ink-2); }
+.bg-line { font-size: 13px; color: var(--ink-2); }
+.bg-line b { color: var(--ink); }
+.budget.over .bg-line, .budget.over .bg-line b { color: var(--danger); }
+.chart .goal { stroke: var(--danger); stroke-width: 1.2; stroke-dasharray: 4 3; opacity: .75; }
+.chart .goal-l { fill: var(--danger); font: 600 10px var(--num); opacity: .85; }
+.ytable td.inv { color: var(--inv); }
+
 @media (prefers-reduced-motion: reduce) {
   .sheet-panel, .toast.in, .shake, .sync-btn svg { animation: none !important; }
   .fab, .btn, .key, .row, .cat-tile .tile, .seg button { transition: none; }
