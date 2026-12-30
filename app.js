@@ -1,7 +1,7 @@
 /* 记一笔 —— 账先存在本机（IndexedDB）；开了家庭同步，再同步到自己的 GitHub 私有仓库。金额一律用「分」存整数 */
 'use strict';
 (() => {
-  const VERSION = '1.5.1';
+  const VERSION = '1.6.0';
   // 本机调试时可以用 ?api=/mockgh 指向假的 GitHub 接口；正式环境固定走 api.github.com
   const GH = (() => {
     const local = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -477,7 +477,7 @@
   }
 
   function banners() {
-    let h = '';
+    let h = yearBanner();
     if (isIOS && !standalone && !S.installHidden) {
       h += `<div class="tip-card">
         <p class="tc-title">装到主屏幕，像 App 一样用</p>
@@ -614,7 +614,7 @@
     const meta = [deltaText(compare(mode, type)), days && total ? `日均 ${money(Math.round(total / days))}` : ''].filter(Boolean);
     if (showIncome() && list.length) meta.push(`${list.length} 笔`);
 
-    let h = `<section class="hero-card" aria-label="${periodName}${typeName}">
+    let h = `${mode === 'year' ? yearEntry(y) : ''}<section class="hero-card" aria-label="${periodName}${typeName}">
       <img class="deco hero-pig" src="img/pig-head.png" alt="" width="66" height="65">
       <p class="hc-l">${periodName}${type === 'in' ? '收入（含理财）' : typeName}</p>
       <p class="hc-v ${type}"><span class="cur">¥</span>${money(total)}</p>
@@ -1396,6 +1396,113 @@
     return changed;
   }
 
+  /* ================= 年度账单：公历 1 月 1 日出上一年的，一年一份 ================= */
+  const thisYear = () => Number(todayKey().slice(0, 4));
+  const yearHas = (y) => S.entries.some((e) => e.type === 'out' && e.date.slice(0, 4) === String(y));
+  // 汇总「按年」最上面的入口：过完的年份能打开，今年的写清楚哪天出
+  function yearEntry(y) {
+    if (!yearHas(y)) return '';
+    if (y >= thisYear()) return y === thisYear() ? `<p class="yr-wait">${y} 年度账单 ${y + 1} 年 1 月 1 日出</p>` : '';
+    return `<button class="yr-entry" type="button" data-act="year-open" data-y="${y}"><img class="deco" src="img/pig-pair.png" alt="" width="66" height="52"><span class="cell-main">${y} 年度账单<span class="cell-sub">这一年的收入和支出都在这里</span></span>${I.right}</button>`;
+  }
+  // 1 月里打开 App，明细最上面提醒一次，看过就不再出现
+  function yearBanner() {
+    const y = thisYear() - 1;
+    if (todayKey().slice(5, 7) !== '01' || S.prefs.yearSeen === y || !yearHas(y)) return '';
+    return yearEntry(y);
+  }
+  function openYear(y) {
+    P.year = y;
+    if (y > (S.prefs.yearSeen || 0)) { S.prefs.yearSeen = y; savePrefs(); }
+    openSettings('year');
+  }
+  function pageYear() {
+    const y = P.year, r = yearRange(y), inc = showIncome();
+    const all = inRange(r.start, r.end), outs = all.filter((e) => e.type === 'out');
+    if (!outs.length) return `<p class="empty-note">${y} 年没有记账</p>`;
+    const t = totals(all);
+    const byDay = new Map(), byMonth = new Map();
+    for (const e of outs) {
+      byDay.set(e.date, (byDay.get(e.date) || 0) + e.amt);
+      byMonth.set(e.date.slice(0, 7), (byMonth.get(e.date.slice(0, 7)) || 0) + e.amt);
+    }
+    const first = all.reduce((m, e) => (e.date < m ? e.date : m), r.end);
+    const span = diffDays(first, r.end) + 1, logged = new Set(all.map((e) => e.date)).size;
+    const block = (title, body, hint) => `<section class="block"><h2 class="block-title"><span>${deco('snout', 'ic-snout')}${title}</span>${hint ? `<span class="bt-hint">${hint}</span>` : ''}</h2>${body}</section>`;
+    const big = (l, v, cls) => `<div class="yr-num ${cls}"><span>${l}</span><b class="num">${money(v)}</b></div>`;
+
+    let h = `<section class="hero-card yr-hero"><img class="deco" src="img/pig-pair.png" alt="" width="170" height="133">
+      <p class="yr-title">${y} 年，一共记了 ${all.length} 笔账</p>
+      <p class="yr-sub">${first === r.start ? '全年' : `从 ${shortDate(first)}开始，`}${span} 天里有 ${logged} 天记了账</p></section>`;
+
+    // 收支总数
+    h += `<div class="yr-nums">${big('花了', t.out, 'out')}${inc ? big('赚了', t.earn, 'in') + big('理财', t.inv, 'inv') + big('结余', t.bal, 'bal') : ''}</div>`;
+    if (!inc) h += `<button class="btn wide" type="button" data-act="${S.lock ? 'unlock' : 'pin-set'}">${I.lock}${S.lock ? '输入密码，看这一年的收入' : '设置收入密码，看这一年的收入'}</button>`;
+    const po = inRange(`${y - 1}-01-01`, `${y - 1}-12-31`, 'out');
+    if (po.length) h += `<p class="yr-note">${deltaText({ label: `支出比 ${y - 1} 年`, cur: t.out, prev: sum(po) })}</p>`;
+
+    // 每个月：支出一条，解锁后加收入一条
+    const months = [];
+    for (let m = Number(first.slice(5, 7)); m <= 12; m++) {
+      const mk = `${y}-${pad2(m)}`, mr = monthRange(mk), mt = totals(all.filter((e) => e.date >= mr.start && e.date <= mr.end));
+      months.push({ m, out: mt.out, inn: mt.in });
+    }
+    const top = Math.max(1, ...months.map((x) => Math.max(x.out, x.inn)));
+    const bar = (v, cls) => `<span class="yr-bar"><i class="${cls}" style="width:${v ? Math.max(1.5, (v / top) * 100).toFixed(2) : 0}%"></i></span><span class="num">${money(v)}</span>`;
+    const maxM = months.reduce((a, x) => (x.out > a.out ? x : a));
+    h += block(inc ? '每个月的收入和支出' : '每个月花了多少', `<div class="card-like yr-months">${months.map((x) => `<div class="yr-m"><b>${x.m}月</b><div>${`<div class="yr-line">${bar(x.out, 'out')}</div>`}${inc ? `<div class="yr-line">${bar(x.inn, 'in')}</div>` : ''}</div></div>`).join('')}
+      ${inc ? '<div class="trend-legend"><span><i class="sw yr-out"></i>支出</span><span><i class="sw yr-in"></i>收入（含理财）</span></div>' : ''}</div>`, `${maxM.m} 月花得最多`);
+
+    h += block('钱花在哪了', `<div class="cat-list">${yearCats(outs, t.out, 'out', 6)}</div>`);
+    const ins = all.filter((e) => e.type === 'in');
+    if (ins.length) h += block('钱从哪来', `<div class="cat-list">${yearCats(ins, t.in, 'in', 6)}</div>`);
+
+    // 最大的五笔
+    const tops = [...outs].sort((a, b) => b.amt - a.amt).slice(0, 5);
+    h += block('最大的几笔', `<div class="cat-list">${tops.map((e) => `<div class="cat-item yr-top">${markHTML(e.cat)}<span class="row-main"><span class="row-title">${esc(e.note || e.sub || catName(e.cat))}</span><span class="row-note">${shortDate(e.date)} · ${esc(catName(e.cat))}</span></span><b class="num">${money(e.amt)}</b></div>`).join('')}</div>`);
+
+    // 小记录
+    const maxDay = [...byDay.entries()].reduce((a, x) => (x[1] > a[1] ? x : a));
+    const cnt = new Map();
+    outs.forEach((e) => cnt.set(e.cat, (cnt.get(e.cat) || 0) + 1));
+    const often = [...cnt.entries()].reduce((a, x) => (x[1] > a[1] ? x : a));
+    const oftenAmt = sum(outs.filter((e) => e.cat === often[0]));
+    const facts = [
+      ['花得最多的一天', shortDate(maxDay[0]), money(maxDay[1])],
+      ['最常花的', esc(catName(often[0])), `${often[1]} 笔，平均 ${money(Math.round(oftenAmt / often[1]))}`],
+      ['平均每天花', money(Math.round(t.out / span)), `按 ${span} 天算`],
+      ['没花钱的日子', `${span - byDay.size} 天`, '没有支出记录'],
+    ];
+    h += block('这一年的小记录', `<div class="yr-facts">${facts.map(([l, v, s]) => `<div class="card-like"><span>${l}</span><b>${v}</b><small>${s}</small></div>`).join('')}</div>`);
+
+    // 谁记的
+    const by = new Map();
+    all.forEach((e) => { if (e.by) by.set(e.by, (by.get(e.by) || 0) + 1); });
+    if (by.size > 1) {
+      h += block('谁记的账', `<div class="yr-who">${[...by.entries()].sort((a, b) => b[1] - a[1]).map(([id, n]) => `<div class="card-like">${avatar(id, 'lg')}<b>${esc(personName(id))}</b><span>${n} 笔</span></div>`).join('')}</div>`);
+    }
+    return `${h}<p class="yr-end">${y + 1} 年也一起好好记账</p>`;
+  }
+  // 大类排行：前几名单独列，剩下的合成「其他」；每行带上花得最多的小类
+  function yearCats(list, total, type, limit) {
+    const by = new Map();
+    for (const e of list) {
+      let c = by.get(e.cat);
+      if (!c) by.set(e.cat, (c = { id: e.cat, amt: 0, n: 0, subs: new Map() }));
+      c.amt += e.amt; c.n++;
+      if (e.sub) c.subs.set(e.sub, (c.subs.get(e.sub) || 0) + e.amt);
+    }
+    const rows = [...by.values()].sort((a, b) => b.amt - a.amt), max = rows[0].amt;
+    const cut = rows.length > limit + 1 ? limit : rows.length, rest = rows.slice(cut);
+    const row = (mark, name, amt, note) => `<div class="cat-item"><div class="cat-row">${mark}<span class="cr-main">
+      <span class="cr-top"><span class="cr-name">${name}</span><span class="cr-pct num">${fmtPct((amt / total) * 100)}</span><span class="cr-amt num">${money(amt)}</span></span>
+      <span class="cr-bar"><i class="${type}" style="width:${Math.max(1.5, Math.min(100, (amt / max) * 100)).toFixed(2)}%"></i></span><span class="yr-catnote">${note}</span></span></div></div>`;
+    return rows.slice(0, cut).map((c) => {
+      const s = [...c.subs.entries()].sort((a, b) => b[1] - a[1])[0];
+      return row(markHTML(c.id), esc(catName(c.id)), c.amt, `${c.n} 笔${s ? `，最多的是${esc(s[0])} ${money(s[1])}` : ''}`);
+    }).join('') + (rest.length ? row('<span class="mark tone-7">…</span>', `其他 ${rest.length} 类`, rest.reduce((a, c) => a + c.amt, 0), `${rest.reduce((a, c) => a + c.n, 0)} 笔`) : '');
+  }
+
   /* ---------- 每月预算：全家共用一个数，同步成 budget.json ---------- */
   const validBudget = (b) => !!b && Number.isInteger(b.amt) && b.amt >= 0 && b.amt < 1e12 && Number.isFinite(b.up);
   const budgetOn = () => !!(S.budget && S.budget.amt > 0);
@@ -1884,7 +1991,7 @@
   const savePrefs = () => store.set('prefs', S.prefs);
 
   /* ================= 设置 ================= */
-  const P = { page: 'main', type: 'out', edit: null, importData: null, armed: null, connecting: false, newAv: '', histAll: false };
+  const P = { page: 'main', type: 'out', edit: null, importData: null, armed: null, connecting: false, newAv: '', histAll: false, year: 0 };
   let armTimer = 0;
   const PAGE_TITLE = { main: '设置', savings: '存款', people: '家人', 'sync-setup': '和家人一起记账', 'sync-who': '这台手机是谁', 'sync-invite': '邀请家人', 'sync-repo': '同步仓库' };
 
@@ -1918,10 +2025,10 @@
     armTimer = setTimeout(() => { P.armed = null; if (!$('#setSheet').hidden) renderSettings(); }, 4000);
   }
   function renderSettings() {
-    const main = P.page === 'main';
+    const main = P.page === 'main' || P.page === 'year'; // 年度账单不是从设置进来的，不显示「返回设置」
     $('#setBack').style.visibility = main ? 'hidden' : 'visible';
-    $('#setTitle').textContent = P.page === 'cats' ? (P.type === 'out' ? '支出分类' : '收入分类') : PAGE_TITLE[P.page] || '设置';
-    const pages = { main: settingsMain, cats: settingsCats, savings: pageSavings, people: pagePeople, 'sync-setup': pageSyncSetup, 'sync-who': pageSyncWho, 'sync-invite': pageSyncInvite, 'sync-repo': pageSyncRepo };
+    $('#setTitle').textContent = P.page === 'cats' ? (P.type === 'out' ? '支出分类' : '收入分类') : P.page === 'year' ? `${P.year} 年度账单` : PAGE_TITLE[P.page] || '设置';
+    const pages = { main: settingsMain, cats: settingsCats, year: pageYear, savings: pageSavings, people: pagePeople, 'sync-setup': pageSyncSetup, 'sync-who': pageSyncWho, 'sync-invite': pageSyncInvite, 'sync-repo': pageSyncRepo };
     $('#setBody').innerHTML = (pages[P.page] || settingsMain)();
     const img = $('#setBody .about-qr');
     if (img) img.addEventListener('error', () => { img.hidden = true; }, { once: true });
@@ -2890,6 +2997,7 @@
       case 'filter-close': { const from = S.filter && S.filter.from; S.filter = null; setTab(from === 'income' ? 'income' : 'stats'); break; }
       case 'filter-open': openFilter(d.kind, d.val, { type: d.type, mode: d.mode, from: d.from }); break;
       case 'settings': openSettings(); break;
+      case 'year-open': openYear(Number(d.y)); break;
       case 'st-mode': S.st.mode = d.v; S.st.open = null; renderStats(); break;
       case 'st-type': S.st.type = d.v; S.st.open = null; renderStats(); break;
       case 'cat-toggle': S.st.open = S.st.open === d.cat ? null : d.cat; renderStatsBody(); break;
